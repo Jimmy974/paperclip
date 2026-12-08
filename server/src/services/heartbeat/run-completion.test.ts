@@ -24,7 +24,7 @@ import * as usageReceipts from "../usage-receipts.js";
 import { createAgentIdentityRedactor } from "../agent-identity-redaction.js";
 import { UnresolvedWorkspaceBaseRefError } from "../workspace-runtime.js";
 import { LegacyControllerLeaseLostError } from "../legacy-controller-lease.js";
-import { requestedRunCancellation } from "../run-cancellation.js";
+import { isUnexpectedRunCancellation, requestedRunCancellation } from "../run-cancellation.js";
 import { ProjectAccessDeniedError } from "../project-access-denial.js";
 import { RemoteWorkspaceOperationError, RemoteWorkspaceOperationTimeoutError, RemoteWorkspacePreparationTimeoutError, RemoteWorkspaceRestoreError } from "../remote-workspace-transport.js";
 import { EnvironmentRunError, environmentRunOrchestrator } from "../environment-run-orchestrator.js";
@@ -1454,6 +1454,69 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(await read(f.run.id)).toMatchObject({ status: "failed", errorCode: "setup_failed",
       resultJson: { cancellation: { source: "controller_lease", reason: "Legacy controller lease lost (renewal_error)" } } });
     expect(f.deps.finalizeAgentStatus).toHaveBeenCalledWith(f.agent.id, "failed", expect.any(String), expect.objectContaining({ keepIdleOnFailure: false }));
+  });
+
+  // toppan fork (pending-finalize checkout): checkout refused only by the
+  // blocker workspace-finalize barrier is a dependency wait, not a failure.
+  describe("a checkout refused by unresolved blockers", () => {
+    const blockerRefusal = (reasons: Array<"pending_finalize" | "not_done">) => {
+      const ids = reasons.map(() => randomUUID());
+      return unprocessable("Issue is blocked by unresolved blockers", { unresolvedBlockerIssueIds: ids,
+        unresolvedBlockers: ids.map((issueId, index) => ({ issueId, identifier: null, title: null, reason: reasons[index] })) });
+    };
+    async function blockedFixture() {
+      const f = await fixture({ startedAt: new Date() });
+      const [issue] = await db.insert(issues).values({ companyId: f.run.companyId, title: "Parent task", status: "blocked",
+        assigneeAgentId: f.agent.id }).returning();
+      const [run] = await db.update(heartbeatRuns).set({ contextSnapshot: { issueId: issue.id, taskId: issue.id,
+        wakeReason: "issue_blockers_resolved", source: "issue_graph_liveness.backstop" } })
+        .where(eq(heartbeatRuns.id, f.run.id)).returning();
+      return { ...f, run, issue, setup: (outerErr: unknown, started = false) => ({ ...f.setup(outerErr, started), run }) };
+    }
+
+    it("cancels like the claim gate when every blocker is pending workspace finalize", async () => {
+      const f = await blockedFixture();
+      const errorLog = vi.spyOn(logger, "error");
+      onTestFinished(() => errorLog.mockRestore());
+      await f.completion.failRunSetup(f.setup(blockerRefusal(["pending_finalize", "pending_finalize"])));
+      const settled = await read(f.run.id);
+      expect(settled).toMatchObject({ status: "cancelled", errorCode: "issue_dependencies_blocked",
+        error: "Cancelled because issue dependencies are still blocked; Paperclip will wake the assignee when blockers resolve",
+        resultJson: { stopReason: "issue_dependencies_blocked", effectiveTimeoutSec: 0, timeoutConfigured: false,
+          timeoutSource: "dependency_gate", timeoutFired: false,
+          cancellation: { source: "control_plane", expected: true },
+          executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } });
+      // The failure report gate: an expected bootstrap cancellation is not reported.
+      expect(isUnexpectedRunCancellation(settled)).toBe(false);
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.wake.id));
+      expect(wake.status).toBe("skipped");
+      expect(errorLog).not.toHaveBeenCalledWith(expect.anything(), "heartbeat execution setup failed");
+      expect(f.deps.setRunStatusIfRunning).toHaveBeenCalledTimes(1);
+      expect(f.deps.setRunStatusIfRunning.mock.calls[0]!.slice(3)).toEqual([]);
+      expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+      expect(f.deps.scheduleInteractionContinuationInfrastructureRetryIfEligible).not.toHaveBeenCalled();
+      expect(f.deps.completeSkillTestRunForHeartbeatOutcome).not.toHaveBeenCalled();
+      expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issue.id))).toHaveLength(0);
+      // Everything a failed setup releases is still released.
+      expect(f.deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(expect.objectContaining({ id: f.run.id }),
+        { suppressImmediateRecovery: false });
+      expect(f.deps.handleIssueReviewPathDisposition).toHaveBeenCalledOnce();
+      expect(f.deps.finalizeAgentStatus).toHaveBeenCalledWith(f.agent.id, "cancelled", null, expect.any(Object));
+    });
+
+    it.each([
+      ["a blocker that is not done", ["not_done"], false],
+      ["mixed blocker reasons", ["pending_finalize", "not_done"], false],
+      ["provider dispatch already started", ["pending_finalize"], true],
+    ] as const)("keeps today's setup failure for %s", async (_name, reasons, started) => {
+      const f = await blockedFixture();
+      await f.completion.failRunSetup(f.setup(blockerRefusal([...reasons]), started));
+      expect(await read(f.run.id)).toMatchObject({ status: "failed", errorCode: "setup_failed",
+        error: "Issue is blocked by unresolved blockers" });
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.wake.id));
+      expect(wake.status).toBe("failed");
+      expect(f.deps.finalizeAgentStatus).toHaveBeenCalledWith(f.agent.id, "failed", expect.any(String), expect.any(Object));
+    });
   });
 
   it("leaves a winning terminal outcome and agent state untouched after a late setup error", async () => {

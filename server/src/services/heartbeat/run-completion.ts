@@ -24,7 +24,7 @@ import { readGitConnectionFailure } from "../git-connection-failure.js";
 import { CONFIGURATION_INCOMPLETE_FAILURE_CODE, ConfigurationIncompleteFailure } from "./run-preparation.js";
 import { isWorkspaceValidationFailedRun, isWorkspaceValidationFailure, attachPaperclipSessionMetadataToSessionParams } from "./workspaces.js";
 import { preserveWorkspaceRestoreRecoveryMetadataSql } from "../legacy-workspace-restore-recovery.js";
-import { cancellationResultJson, controllerLeaseLossCancellation, readRunCancellation } from "../run-cancellation.js";
+import { cancellationResultJson, controllerLeaseLossCancellation, readRunCancellation, requestedRunCancellation } from "../run-cancellation.js";
 import { CONTROLLER_LEASE_LOST_FAILURE_CODE, LegacyControllerLeaseLostError } from "../legacy-controller-lease.js";
 import { REVIEWED_CHAT_BINDING_NOT_READY, ReviewedChatBindingNotReadyError, reviewedChatBindingDenialResultJson } from "../reviewed-chat-binding-diagnostics.js";
 import { accountRunCost } from "../run-cost-accounting.js";
@@ -176,6 +176,24 @@ function nonRetryablePreflightFailureCode(error: unknown): string | null {
   if (!(error instanceof HttpError) || error.status !== 422) return null;
   const code = readNonEmptyString(parseObject(error.details).code);
   return code && NON_RETRYABLE_PREFLIGHT_FAILURE_CODES.has(code) ? code : null;
+}
+
+/**
+ * toppan fork (pending-finalize checkout). The enqueue and claim dependency
+ * gates can pass a `done` blocker whose run has not yet recorded workspace
+ * operations; its workspace_finalize then starts, and checkout (issues.ts)
+ * refuses with 422 "blocked by unresolved blockers" for the finalize barrier.
+ * Read the structured details, not the message: only a refusal in which
+ * EVERY unresolved blocker has reason `pending_finalize` qualifies.
+ */
+function readPendingFinalizeOnlyCheckoutBlock(error: unknown): { unresolvedBlockerIssueIds: string[] } | null {
+  if (!(error instanceof HttpError) || error.status !== 422) return null;
+  const details = parseObject(error.details);
+  const blockers = Array.isArray(details.unresolvedBlockers) ? details.unresolvedBlockers : [];
+  const ids = Array.isArray(details.unresolvedBlockerIssueIds) ? details.unresolvedBlockerIssueIds : [];
+  if (blockers.length === 0 || ids.length !== blockers.length) return null;
+  if (!blockers.every((blocker) => parseObject(blocker).reason === "pending_finalize")) return null;
+  return { unresolvedBlockerIssueIds: ids.filter((id): id is string => typeof id === "string") };
 }
 
 export const MAX_TURN_CONTINUATION_WAKE_REASON = "max_turns_continuation_retry";
@@ -1349,6 +1367,69 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     }
   }
 
+  // toppan fork (pending-finalize checkout): settle the run as the claim gate
+  // does (queue.ts cancelQueuedRunForBlockedDependencies: same status, code,
+  // reason and resultJson), then release what a started run holds exactly as
+  // the failRunSetup tail below does. No error log, failure report, skill-test
+  // failure or retry: the workspace.finalize wake re-wakes the assignee.
+  async function cancelRunSetupForPendingFinalizeBlockers(run: Run, unresolvedBlockerIssueIds: string[]) {
+    const now = new Date();
+    const reason =
+      "Cancelled because issue dependencies are still blocked; Paperclip will wake the assignee when blockers resolve";
+    const write = await setRunStatusIfRunning(run.id, "cancelled", {
+      finishedAt: now,
+      error: reason,
+      errorCode: "issue_dependencies_blocked",
+      resultJson: {
+        ...parseObject(run.resultJson),
+        stopReason: "issue_dependencies_blocked",
+        effectiveTimeoutSec: 0,
+        timeoutConfigured: false,
+        timeoutSource: "dependency_gate",
+        timeoutFired: false,
+        // A started run also needs these two: an expected cancellation is not
+        // reported as a failure, and bootstrap evidence keeps legacy
+        // terminalization from holding the task for action reconciliation.
+        cancellation: requestedRunCancellation({}, reason),
+        executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+      },
+    }).catch(() => ({ run: null, updated: false as const }));
+    if (!write.updated) {
+      logger.info({ runId: run.id, attemptedStatus: "cancelled", currentStatus: write.run?.status ?? null },
+        "skipping late setup failure finalization because the run already left running state");
+      return;
+    }
+    // "skipped" (as at the claim gate) does not count as an existing wake for
+    // the blockers-resolved ready state, and this write notifies the
+    // resolved-dependency backstop after the run is already terminal.
+    await setWakeupStatus(run.wakeupRequestId, "skipped", { finishedAt: now, error: reason }).catch(() => undefined);
+    const issueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
+    logger.info({ runId: run.id, issueId, unresolvedBlockerIssueIds },
+      "heartbeat setup cancelled: checkout waits for blocker workspace finalize");
+    const cancelledRun = await getRun(run.id).catch(() => null) ?? write.run;
+    await appendRunEvent(cancelledRun, { eventType: "lifecycle", stream: "system", level: "warn", message: reason,
+      payload: { issueId, unresolvedBlockerIssueIds } }).catch(() => undefined);
+    const livenessRun = await classifyAndPersistRunLiveness(cancelledRun).catch(() => cancelledRun);
+    const agent = await getAgent(run.agentId).catch(() => null);
+    if (agent) {
+      await refreshContinuationSummaryForRun(livenessRun, agent).catch(() => undefined);
+      await finalizeIssueCommentPolicy(livenessRun, agent).catch(() => undefined);
+    }
+    const context = parseObject(livenessRun.contextSnapshot);
+    await releaseIssueExecutionAndPromote(livenessRun, {
+      suppressImmediateRecovery: readNonEmptyString(context.goalControlRequestId) !== null ||
+        isContextCompactionRun(livenessRun.contextSnapshot) || context.resumeSessionGoalHeartbeat === true,
+    }).catch((releaseError) => {
+      logger.error({ err: releaseError, runId: run.id }, "failed to release issue execution after heartbeat setup failure");
+    });
+    await handleIssueReviewPathDisposition(livenessRun).catch((reviewPathError) => {
+      logger.error({ err: reviewPathError, runId: run.id }, "failed to evaluate review-path disposition after heartbeat setup failure");
+    });
+    await finalizeAgentStatus(run.agentId, "cancelled", null, {
+      wasFirstHeartbeat: timerClaimWasFirstHeartbeat(run),
+    }).catch(() => undefined);
+  }
+
   async function failRunSetup(input: FailHeartbeatRunSetupInput) {
     const { run, runId, outerErr, signal, providerDispatchStarted, identityRedactor, readFailureReportSecrets } = input;
     // The lease watchdog stopped preparation because this host no longer owns
@@ -1357,6 +1438,17 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     // capture write), so only a stop before dispatch is a retryable lease loss.
     const controllerLeaseLost = !providerDispatchStarted &&
       signal.reason instanceof LegacyControllerLeaseLostError;
+    // toppan fork (pending-finalize checkout): a dependency wait, not a setup
+    // failure. See readPendingFinalizeOnlyCheckoutBlock. Interaction
+    // continuations and native/runner-owned runs keep the failure path below.
+    const pendingFinalizeCheckoutBlock = !providerDispatchStarted && !controllerLeaseLost &&
+      run.runtimeMode === "legacy" && run.nativeSessionId === null && run.runnerInstanceId === null &&
+      !isResolvedInteractionContinuationWakeContext(run.contextSnapshot)
+      ? readPendingFinalizeOnlyCheckoutBlock(outerErr) : null;
+    if (pendingFinalizeCheckoutBlock) {
+      await cancelRunSetupForPendingFinalizeBlockers(run, pendingFinalizeCheckoutBlock.unresolvedBlockerIssueIds);
+      return;
+    }
     // Setup code before adapter.execute threw (e.g. ensureRuntimeState, resolveWorkspaceForRun).
     // The inner catch did not fire, so we must record the failure here.
     const providerFailure = providerFailureFromError(outerErr);
