@@ -24,6 +24,30 @@ show an error rather than treating the user as signed out.
 Self-hosted authenticated instances retain their instance sign-in form, and
 `local_trusted` instances retain their normal access path.
 
+### Two-factor authentication (self-hosted authenticated instances)
+
+A board user on a self-hosted `authenticated` instance can add an authenticator
+app (TOTP) as a second sign-in factor from **Settings → Profile**. It is
+optional and per user:
+
+- Enrolment asks for the account password, shows a QR code and ten one-time
+  backup codes, and turns on only after a code from the app is accepted.
+- At sign-in, a correct password alone creates no session for an enrolled
+  user. The session is created after an authenticator code or a backup code.
+  "Don't ask again on this device" skips the code for 30 days in that browser.
+- Ten consecutive wrong codes lock the second factor for 15 minutes.
+- The TOTP secret and backup codes are encrypted with the instance auth
+  secret (`BETTER_AUTH_SECRET`). Rotating that secret invalidates every
+  enrolment.
+
+It does not apply to `local_trusted` instances (no sign-in), Cloud-managed
+sign-in (the Cloud identity provider owns that), agent API keys, or board API
+keys. A board API key minted through `paperclipai auth login` keeps working
+without a code until it expires, so the second factor guards the browser
+approval of that key, not each CLI call. A user who loses both the app and the
+backup codes has no self-service recovery: an operator must delete that user's
+`two_factor` row and set `user.two_factor_enabled` to false.
+
 Cloud stack Admins can change experimental settings on their dedicated instance.
 This permission comes from the current trusted Cloud stack role and does not
 grant other instance-admin powers. Members, Support users, and agents cannot

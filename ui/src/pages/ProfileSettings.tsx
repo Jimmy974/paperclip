@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, LoaderCircle, Save, Trash2, UserRoundPen } from "lucide-react";
 import type { AuthSession, CurrentUserProfile, UpdateCurrentUserProfile } from "@paperclipai/shared";
 import { authApi } from "@/api/auth";
+import { healthApi } from "@/api/health";
 import { useAccountBoundMutation } from "@/hooks/useAccountBoundMutation";
 import { assetsApi } from "@/api/assets";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
@@ -10,6 +11,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
 import { queryKeys } from "../lib/queryKeys";
 import { InboxAgentPolicyControl } from "@/components/InboxAgentPolicyControl";
+import { TwoFactorSettings } from "@/components/TwoFactorSettings";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -37,6 +39,14 @@ export function ProfileSettings() {
     queryFn: () => authApi.getSession(),
   });
   const sessionView = useQueryView(sessionQuery);
+  const healthQuery = useQuery({
+    queryKey: queryKeys.health,
+    queryFn: () => healthApi.get(),
+  });
+  // Only a self-hosted authenticated instance has a password sign-in for a
+  // second factor to protect. Unknown (health still loading) counts as no.
+  const twoFactorAvailable =
+    healthQuery.data?.deploymentMode === "authenticated" && !healthQuery.data.cloud;
 
   useEffect(() => {
     setBreadcrumbs([
@@ -285,6 +295,11 @@ export function ProfileSettings() {
             </Button>
           </div>
         </form>
+
+        <TwoFactorSettings
+          enabled={sessionQuery.data.user.twoFactorEnabled === true}
+          available={twoFactorAvailable}
+        />
 
         <InboxAgentPolicyControl companyId={selectedCompanyId} />
       </section>

@@ -188,6 +188,9 @@ export const currentUserProfileSchema = z.object({
     z.string().min(1).max(120).nullable(),
   ),
   image: profileImageSchema.nullable(),
+  // Whether the user has an authenticator app enrolled as a second sign-in
+  // factor. Optional for browser/server version skew.
+  twoFactorEnabled: z.boolean().optional(),
 });
 
 export type CurrentUserProfile = z.infer<typeof currentUserProfileSchema>;

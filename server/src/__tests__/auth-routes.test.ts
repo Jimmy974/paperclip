@@ -92,10 +92,23 @@ describe("auth routes", () => {
         id: "paperclip:session:user-1",
         userId: "user-1",
       },
-      user: baseUser,
+      // A user row with no second factor enrolled reports it as off.
+      user: { ...baseUser, twoFactorEnabled: false },
       sentryDsn: null,
       sentryEnvironment: null,
     });
+  });
+
+  it("reports an enrolled second factor in the session payload", async () => {
+    const app = await createApp(
+      { type: "board", userId: "user-1", source: "session" },
+      { ...baseUser, twoFactorEnabled: true },
+    );
+
+    const res = await request(app).get("/api/auth/get-session");
+
+    expect(res.status).toBe(200);
+    expect(res.body.user.twoFactorEnabled).toBe(true);
   });
 
   it("preserves the session when optional navigation bootstrap cannot load", async () => {

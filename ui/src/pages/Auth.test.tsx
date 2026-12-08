@@ -14,6 +14,7 @@ import { ApiError } from "../api/client";
 const getSessionMock = vi.hoisted(() => vi.fn());
 const signInEmailMock = vi.hoisted(() => vi.fn());
 const signUpEmailMock = vi.hoisted(() => vi.fn());
+const verifyTwoFactorTotpMock = vi.hoisted(() => vi.fn());
 const healthMock = vi.hoisted(() => vi.fn());
 const beginCloudSignInMock = vi.hoisted(() => vi.fn());
 
@@ -28,6 +29,7 @@ vi.mock("../api/auth", () => ({
     getSession: () => getSessionMock(),
     signInEmail: (input: unknown) => signInEmailMock(input),
     signUpEmail: (input: unknown) => signUpEmailMock(input),
+    verifyTwoFactorTotp: (input: unknown) => verifyTwoFactorTotpMock(input),
   },
 }));
 
@@ -99,7 +101,7 @@ describe("AuthPage", () => {
     getSessionMock.mockResolvedValue(null);
     healthMock.mockResolvedValue({ status: "ok", deploymentMode: "authenticated" });
     beginCloudSignInMock.mockReturnValue(true);
-    signInEmailMock.mockResolvedValue(undefined);
+    signInEmailMock.mockResolvedValue({ twoFactorRequired: false });
     signUpEmailMock.mockResolvedValue(undefined);
   });
 
@@ -300,6 +302,59 @@ describe("AuthPage", () => {
     });
     expect(healthMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesSpy).toHaveBeenCalledWith({ queryKey: queryKeys.health });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("asks for an authenticator code before treating a two-factor account as signed in", async () => {
+    // The "trust this device" checkbox is a Radix primitive that measures itself.
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    signInEmailMock.mockResolvedValueOnce({ twoFactorRequired: true });
+    verifyTwoFactorTotpMock.mockResolvedValue(undefined);
+    const { root, queryClient } = await mount();
+    const invalidateQueriesSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const inputValueSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    const emailInput = container.querySelector('input[name="email"]') as HTMLInputElement;
+    const passwordInput = container.querySelector('input[name="password"]') as HTMLInputElement;
+    await act(async () => {
+      inputValueSetter!.call(emailInput, "jane@example.com");
+      emailInput.dispatchEvent(new Event("input", { bubbles: true }));
+      inputValueSetter!.call(passwordInput, "supersecret");
+      passwordInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (container.querySelector("form") as HTMLFormElement)
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flushReact();
+    await flushReact();
+
+    // The password step created no session, so nothing is refetched yet and
+    // the password field is gone.
+    expect(invalidateQueriesSpy).not.toHaveBeenCalledWith({ queryKey: queryKeys.auth.session });
+    expect(container.querySelector('input[name="password"]')).toBeNull();
+    const challenge = container.querySelector('[data-testid="two-factor-challenge"]') as HTMLFormElement;
+    expect(challenge).not.toBeNull();
+
+    const codeInput = challenge.querySelector('input[name="code"]') as HTMLInputElement;
+    await act(async () => {
+      inputValueSetter!.call(codeInput, "123 456");
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      challenge.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flushReact();
+    await flushReact();
+
+    expect(verifyTwoFactorTotpMock).toHaveBeenCalledWith({ code: "123456", trustDevice: false });
+    expect(invalidateQueriesSpy).toHaveBeenCalledWith({ queryKey: queryKeys.auth.session });
 
     await act(async () => {
       root.unmount();

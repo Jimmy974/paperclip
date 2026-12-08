@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, integer, index, uniqueIndex } from "drizzle-orm/pg-core";
 
 export const authUsers = pgTable("user", {
   id: text("id").primaryKey(),
@@ -6,6 +6,9 @@ export const authUsers = pgTable("user", {
   email: text("email").notNull(),
   emailVerified: boolean("email_verified").notNull().default(false),
   image: text("image"),
+  // Set by Better Auth's `twoFactor` plugin once a board user has verified
+  // an authenticator app. Nullable to match the plugin's optional field.
+  twoFactorEnabled: boolean("two_factor_enabled").default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 });
@@ -66,3 +69,28 @@ export const authVerifications = pgTable("verification", {
   createdAt: timestamp("created_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }),
 });
+
+/**
+ * Better Auth's `twoFactor` model: one row per board user who has started or
+ * finished authenticator-app enrolment. `secret` and `backupCodes` are
+ * encrypted by Better Auth with the instance auth secret before they are
+ * written, so neither column ever holds a usable value in clear text.
+ * As with `account`, every plugin field must exist or the Drizzle adapter
+ * rejects the write.
+ */
+export const authTwoFactors = pgTable(
+  "two_factor",
+  {
+    id: text("id").primaryKey(),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    userId: text("user_id").notNull().references(() => authUsers.id, { onDelete: "cascade" }),
+    verified: boolean("verified").default(true),
+    failedVerificationCount: integer("failed_verification_count").default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  },
+  (table) => ({
+    secretIdx: index("two_factor_secret_idx").on(table.secret),
+    userIdIdx: index("two_factor_user_id_idx").on(table.userId),
+  }),
+);

@@ -130,7 +130,7 @@ describe("InviteLandingPage", () => {
     });
     listCompaniesMock.mockResolvedValue([]);
     getSessionMock.mockResolvedValue(null);
-    signInEmailMock.mockResolvedValue(undefined);
+    signInEmailMock.mockResolvedValue({ twoFactorRequired: false });
     signUpEmailMock.mockResolvedValue(undefined);
     setSelectedCompanyIdMock.mockReset();
   });

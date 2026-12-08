@@ -14,6 +14,7 @@ import { AsciiArtAnimation } from "@/components/AsciiArtAnimation";
 import { PaperclipLoading } from "@/components/AnimatedPaperclipIcon";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { PaperclipLockup } from "../components/PaperclipLockup";
+import { TwoFactorChallenge } from "@/components/TwoFactorChallenge";
 import { QueryErrorState, useQueryView } from "../components/QueryView";
 
 export function AuthPage() {
@@ -23,6 +24,8 @@ export function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // True once the password is accepted for an account that also needs a code.
+  const [twoFactorPending, setTwoFactorPending] = useState(false);
   const errorId = "auth-error";
 
   const nextPath = useMemo(
@@ -53,20 +56,29 @@ export function AuthPage() {
     }
   }, [session, navigate, nextPath]);
 
+  async function completeSignIn() {
+    setError(null);
+    await queryClient.invalidateQueries({ queryKey: queryKeys.auth.session });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.health });
+    // Reset rather than invalidate: the `["companies"]` entry is shared app-wide and
+    // is not account-scoped, so invalidating leaves the previous account's list
+    // readable (and any fetch for that session in flight) until the refetch lands.
+    // Sign-in can change accounts, so drop the list outright.
+    await queryClient.resetQueries({ queryKey: queryKeys.companies.all });
+    navigate(nextPath, { replace: true });
+  }
+
   const mutation = useMutation({
-    mutationFn: async () => {
-      await authApi.signInEmail({ email: email.trim(), password });
-    },
-    onSuccess: async () => {
-      setError(null);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.auth.session });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.health });
-      // Reset rather than invalidate: the `["companies"]` entry is shared app-wide and
-      // is not account-scoped, so invalidating leaves the previous account's list
-      // readable (and any fetch for that session in flight) until the refetch lands.
-      // Sign-in can change accounts, so drop the list outright.
-      await queryClient.resetQueries({ queryKey: queryKeys.companies.all });
-      navigate(nextPath, { replace: true });
+    mutationFn: () => authApi.signInEmail({ email: email.trim(), password }),
+    onSuccess: async ({ twoFactorRequired }) => {
+      if (twoFactorRequired) {
+        // No session exists yet, so there is nothing to refetch or navigate to.
+        setError(null);
+        setPassword("");
+        setTwoFactorPending(true);
+        return;
+      }
+      await completeSignIn();
     },
     onError: (err) => {
       setError(describeError(err).body);
@@ -118,12 +130,22 @@ export function AuthPage() {
           </div>
 
           <h1 className="text-xl font-semibold">
-            Sign in to Paperclip
+            {twoFactorPending ? "Two-factor authentication" : "Sign in to Paperclip"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Use your email and password to access this instance.
+            {twoFactorPending
+              ? "Your password was accepted. Enter a code to finish signing in."
+              : "Use your email and password to access this instance."}
           </p>
 
+          {twoFactorPending ? (
+            <div className="mt-6">
+              <TwoFactorChallenge
+                onVerified={completeSignIn}
+                onCancel={() => setTwoFactorPending(false)}
+              />
+            </div>
+          ) : (
           <form
             className="mt-6 space-y-4"
             method="post"
@@ -187,6 +209,7 @@ export function AuthPage() {
                 : "Sign In"}
             </Button>
           </form>
+          )}
         </div>
       </div>
 

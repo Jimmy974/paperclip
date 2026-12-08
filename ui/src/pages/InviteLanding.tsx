@@ -9,6 +9,7 @@ import { Link, useNavigate, useParams } from "@/lib/router";
 import { accessApi } from "../api/access";
 import { describeError } from "../api/errors";
 import { AuthApiError, authApi, authErrorServerMessage } from "../api/auth";
+import { TwoFactorChallenge } from "@/components/TwoFactorChallenge";
 import { fetchCompanyListForCurrentAccount, useCompanyListQuery } from "../api/companies-query";
 import { healthApi } from "../api/health";
 import { getAdapterLabel } from "../adapters/adapter-display-registry";
@@ -227,6 +228,7 @@ export function InviteLandingPage() {
   const [capabilities, setCapabilities] = useState("");
   const [result, setResult] = useState<{ kind: "bootstrap" | "join"; payload: unknown } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [twoFactorPending, setTwoFactorPending] = useState(false);
   const [authFeedback, setAuthFeedback] = useState<AuthFeedback | null>(null);
   const [autoAcceptStarted, setAutoAcceptStarted] = useState(false);
   const authErrorId = "invite-auth-error";
@@ -375,50 +377,64 @@ export function InviteLandingPage() {
     acceptMutation.mutate();
   }, [acceptMutation, autoAcceptStarted, shouldAutoAcceptHumanInvite]);
 
+  // Runs once a session exists: straight after sign-up or a password-only
+  // sign-in, or after the second factor for an account that has one enrolled.
+  async function completeInviteAuth() {
+    setTwoFactorPending(false);
+    setAuthFeedback(null);
+    rememberPendingInviteToken(token);
+    await queryClient.invalidateQueries({ queryKey: queryKeys.auth.session });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.health });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.access.currentBoardAccess });
+    // Keyed to the account that just signed in — the helper resolves the
+    // identity past the invalidation above rather than trusting the session
+    // entry still sitting in the cache — and forced past whatever is cached
+    // for it. This replaces the hand-rolled cancel-and-refetch this PR
+    // originally carried, which #11488 made both unnecessary and weaker.
+    const { companies: freshCompanies } = await fetchCompanyListForCurrentAccount(queryClient);
+
+    if (invite?.companyId && freshCompanies.some((company) => company.id === invite.companyId)) {
+      clearPendingInviteToken(token);
+      setSelectedCompanyId(invite.companyId, { source: "manual" });
+      navigate("/", { replace: true });
+      return;
+    }
+
+    if (!invite || invite.inviteType !== "bootstrap_ceo") {
+      return;
+    }
+
+    try {
+      const payload = await acceptMutation.mutateAsync();
+      if (isBootstrapAcceptancePayload(payload)) {
+        navigate("/", { replace: true });
+      }
+    } catch {
+      return;
+    }
+  }
+
   const authMutation = useMutation({
     mutationFn: async () => {
       if (authMode === "sign_in") {
-        await authApi.signInEmail({ email: email.trim(), password });
-        return;
+        return authApi.signInEmail({ email: email.trim(), password });
       }
       await authApi.signUpEmail({
         name: name.trim(),
         email: email.trim(),
         password,
       });
+      return { twoFactorRequired: false };
     },
-    onSuccess: async () => {
-      setAuthFeedback(null);
-      rememberPendingInviteToken(token);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.auth.session });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.health });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.access.currentBoardAccess });
-      // Keyed to the account that just signed in — the helper resolves the
-      // identity past the invalidation above rather than trusting the session
-      // entry still sitting in the cache — and forced past whatever is cached
-      // for it. This replaces the hand-rolled cancel-and-refetch this PR
-      // originally carried, which #11488 made both unnecessary and weaker.
-      const { companies: freshCompanies } = await fetchCompanyListForCurrentAccount(queryClient);
-
-      if (invite?.companyId && freshCompanies.some((company) => company.id === invite.companyId)) {
-        clearPendingInviteToken(token);
-        setSelectedCompanyId(invite.companyId, { source: "manual" });
-        navigate("/", { replace: true });
+    onSuccess: async ({ twoFactorRequired }) => {
+      if (twoFactorRequired) {
+        // No session yet: hold the invite until the code step succeeds.
+        setAuthFeedback(null);
+        setPassword("");
+        setTwoFactorPending(true);
         return;
       }
-
-      if (!invite || invite.inviteType !== "bootstrap_ceo") {
-        return;
-      }
-
-      try {
-        const payload = await acceptMutation.mutateAsync();
-        if (isBootstrapAcceptancePayload(payload)) {
-          navigate("/", { replace: true });
-        }
-      } catch {
-        return;
-      }
+      await completeInviteAuth();
     },
     onError: (err) => {
       const nextFeedback = mapInviteAuthFeedback(err, authMode, email);
@@ -665,6 +681,21 @@ export function InviteLandingPage() {
                 >
                   {acceptMutation.isPending ? "Working..." : joinButtonLabel}
                 </Button>
+              </div>
+            ) : requiresHumanAccount && twoFactorPending ? (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="text-lg font-semibold">Two-factor authentication</h2>
+                  <p className="mt-1 text-sm text-zinc-400">
+                    Your password was accepted. Enter a code to finish signing in and return to this invite.
+                  </p>
+                </div>
+                <TwoFactorChallenge
+                  onVerified={completeInviteAuth}
+                  onCancel={() => setTwoFactorPending(false)}
+                  fieldClassName={fieldClassName}
+                  buttonClassName="rounded-none"
+                />
               </div>
             ) : requiresHumanAccount ? (
               <div className="space-y-5">

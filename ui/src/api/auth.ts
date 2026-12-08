@@ -25,6 +25,43 @@ export interface SignOutResult {
   redirectTo?: string;
 }
 
+export interface SignInResult {
+  /**
+   * The password was accepted but the account has a second factor enrolled.
+   * No session exists yet; the caller must finish with
+   * `verifyTwoFactorTotp` or `verifyTwoFactorBackupCode`.
+   */
+  twoFactorRequired: boolean;
+}
+
+export interface TwoFactorEnrollment {
+  /** `otpauth://` URI an authenticator app reads from a QR code. */
+  totpUri: string;
+  /** One-time recovery codes; shown to the user once, at enrolment. */
+  backupCodes: string[];
+}
+
+function readString(value: unknown, key: string): string | null {
+  if (!value || typeof value !== "object") return null;
+  const field = (value as Record<string, unknown>)[key];
+  return typeof field === "string" ? field : null;
+}
+
+function readBackupCodes(value: unknown): string[] {
+  if (!value || typeof value !== "object") return [];
+  const codes = (value as Record<string, unknown>).backupCodes;
+  return Array.isArray(codes) ? codes.filter((code): code is string => typeof code === "string") : [];
+}
+
+/** The manual-entry key inside an `otpauth://` URI, for users who cannot scan. */
+export function totpSecretFromUri(totpUri: string): string | null {
+  try {
+    return new URL(totpUri).searchParams.get("secret");
+  } catch {
+    return null;
+  }
+}
+
 export class AuthApiError extends Error {
   status: number;
   code: string | null;
@@ -182,9 +219,46 @@ export const authApi = {
     return nested;
   },
 
-  signInEmail: async (input: { email: string; password: string }) => {
-    await authPost("/sign-in/email", input);
+  signInEmail: async (input: { email: string; password: string }): Promise<SignInResult> => {
+    const payload = await authPost("/sign-in/email", input);
+    const twoFactorRequired = Boolean(
+      payload && typeof payload === "object" && (payload as Record<string, unknown>).twoFactorRedirect === true,
+    );
+    return { twoFactorRequired };
   },
+
+  /**
+   * Checks an authenticator-app code. During sign-in it completes the pending
+   * challenge and creates the session; with a session already present it
+   * confirms a new enrolment.
+   */
+  verifyTwoFactorTotp: async (input: { code: string; trustDevice?: boolean }) => {
+    await authPost("/two-factor/verify-totp", input);
+  },
+
+  /** Completes a pending sign-in challenge with a one-time backup code. */
+  verifyTwoFactorBackupCode: async (input: { code: string; trustDevice?: boolean }) => {
+    await authPost("/two-factor/verify-backup-code", input);
+  },
+
+  /**
+   * Starts authenticator-app enrolment. The second factor stays off until the
+   * user proves the app works through `verifyTwoFactorTotp`.
+   */
+  enableTwoFactor: async (input: { password: string }): Promise<TwoFactorEnrollment> => {
+    const payload = await authPost("/two-factor/enable", input);
+    const totpUri = readString(payload, "totpURI");
+    if (!totpUri) throw new Error("The server did not return an authenticator setup code.");
+    return { totpUri, backupCodes: readBackupCodes(payload) };
+  },
+
+  disableTwoFactor: async (input: { password: string }) => {
+    await authPost("/two-factor/disable", input);
+  },
+
+  /** Replaces every existing backup code with a fresh set. */
+  regenerateTwoFactorBackupCodes: async (input: { password: string }): Promise<string[]> =>
+    readBackupCodes(await authPost("/two-factor/generate-backup-codes", input)),
 
   signUpEmail: async (input: { name: string; email: string; password: string }) => {
     await authPost("/sign-up/email", input);
