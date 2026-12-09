@@ -160,4 +160,18 @@ describe("InstanceAccess read resilience", () => {
     await eventually(() => expect(button("Save organization access")).toBeDefined());
     expect(container.querySelector('[data-query-view="error"]')).toBeNull();
   });
+  it("shows which users have two-factor sign-in turned on", async () => {
+    mocks.searchAdminUsers.mockResolvedValue([
+      { ...user, twoFactorEnabled: true },
+      { id: "member", name: "Member", email: "member@example.com", isInstanceAdmin: false, twoFactorEnabled: false },
+    ]);
+    await renderPage();
+    await eventually(() =>
+      expect(container.querySelector('[data-testid="two-factor-admin"]')?.textContent).toBe("Two-factor on"),
+    );
+    expect(container.querySelector('[data-testid="two-factor-member"]')?.textContent).toBe("Two-factor off");
+    expect(container.querySelector('[data-testid="two-factor-summary"]')?.textContent).toBe(
+      "Two-factor on for 1 of 2 users shown",
+    );
+  });
 });

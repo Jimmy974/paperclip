@@ -4652,6 +4652,7 @@ export function accessRoutes(
         email: authUsers.email,
         name: authUsers.name,
         image: authUsers.image,
+        twoFactorEnabled: authUsers.twoFactorEnabled,
       })
       .from(authUsers)
       .orderBy(desc(authUsers.updatedAt));
@@ -4696,6 +4697,7 @@ export function accessRoutes(
       filteredUsers.slice(0, 50).map((user) => ({
         ...toUserProfile(user),
         isInstanceAdmin: adminIds.has(user.id),
+        twoFactorEnabled: user.twoFactorEnabled === true,
         activeCompanyMembershipCount:
           membershipCountByUserId.get(user.id) ?? 0,
       })),

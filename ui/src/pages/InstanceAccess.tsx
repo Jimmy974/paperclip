@@ -154,6 +154,12 @@ export function InstanceAccess() {
               placeholder="Search by name or email"
             />
           </label>
+          {usersQuery.data && usersQuery.data.length > 0 ? (
+            <p className="text-xs text-muted-foreground" data-testid="two-factor-summary">
+              Two-factor on for {usersQuery.data.filter((user) => user.twoFactorEnabled).length} of{" "}
+              {usersQuery.data.length} users shown
+            </p>
+          ) : null}
           <div className="space-y-2">
             {(usersQuery.data ?? []).map((user) => (
               <button
@@ -175,8 +181,11 @@ export function InstanceAccess() {
                     <ShieldCheck className="h-4 w-4 text-emerald-600" />
                   ) : null}
                 </div>
-                <div className="mt-2 text-xs text-muted-foreground">
-                  {user.activeCompanyMembershipCount} active organization memberships
+                <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>{user.activeCompanyMembershipCount} active organization memberships</span>
+                  <span data-testid={`two-factor-${user.id}`}>
+                    {user.twoFactorEnabled ? "Two-factor on" : "Two-factor off"}
+                  </span>
                 </div>
               </button>
             ))}
