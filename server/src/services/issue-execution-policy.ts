@@ -398,7 +398,8 @@ export function normalizeIssueExecutionPolicy(input: unknown): IssueExecutionPol
   const authorizationPolicy = parsed.data.authorizationPolicy;
 
   if (stages.length === 0 && !monitor && !reviewPreset && !authorizationPolicy
-    && parsed.data.maxReviewRounds == null && !parsed.data.requiredQualityReview) return null;
+    && parsed.data.maxReviewRounds == null && !parsed.data.requiredQualityReview
+    && !parsed.data.reworkRestartsAtFirstStage) return null;
 
   return {
     mode: parsed.data.mode ?? "normal",
@@ -409,6 +410,7 @@ export function normalizeIssueExecutionPolicy(input: unknown): IssueExecutionPol
     ...(reviewPreset ? { reviewPreset } : {}),
     ...(authorizationPolicy ? { authorizationPolicy } : {}),
     ...(parsed.data.maxReviewRounds != null ? { maxReviewRounds: parsed.data.maxReviewRounds } : {}),
+    ...(parsed.data.reworkRestartsAtFirstStage ? { reworkRestartsAtFirstStage: true } : {}),
   };
 }
 
@@ -590,6 +592,7 @@ function buildPendingState(input: {
     lastDecisionOutcome: input.previous?.lastDecisionOutcome ?? null,
     monitor: input.previous?.monitor ?? null,
     changesRequestedCount: input.changesRequestedCount ?? input.previous?.changesRequestedCount ?? 0,
+    ...(input.previous?.reworkRestartStageId ? { reworkRestartStageId: input.previous.reworkRestartStageId } : {}),
   };
 }
 
@@ -805,6 +808,20 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
           throw unprocessable(`Approving a review or approval stage requires a comment. ${STAGE_DECISION_COMMENT_HINT}`);
         }
         const approvedState = buildCompletedState(existingState, activeStage);
+        // reworkRestartsAtFirstStage: an agent approval of a stage before the
+        // one whose changes-request restarted the chain keeps that stage's
+        // rounds, so a later-stage <-> author loop still reaches the cap.
+        const reworkRestartStageIndex = input.policy.stages.findIndex(
+          (stage) => stage.id === existingState?.reworkRestartStageId,
+        );
+        if (
+          input.policy.reworkRestartsAtFirstStage === true &&
+          actor?.type !== "user" &&
+          reworkRestartStageIndex > input.policy.stages.indexOf(activeStage)
+        ) {
+          approvedState.changesRequestedCount = existingState?.changesRequestedCount ?? 0;
+          approvedState.reworkRestartStageId = existingState?.reworkRestartStageId;
+        }
         // Only stages after the stage being approved are advance candidates.
         // Scanning the whole policy could wrap back to the first stage when
         // earlier completedStageIds no longer match the policy (e.g. stage ids
@@ -993,17 +1010,36 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
     return { patch };
   }
 
+  // reworkRestartsAtFirstStage: rework requested by a later stage restarts
+  // the chain at the first stage with no stage counted as completed, and
+  // remembers the furthest requesting stage for the round counter.
+  const currentStageIndex = currentStage ? input.policy.stages.indexOf(currentStage) : -1;
+  const reworkRestart =
+    input.policy.reworkRestartsAtFirstStage === true &&
+    existingState?.status === CHANGES_REQUESTED_STATUS &&
+    currentStageIndex > 0;
+  const workflowState: IssueExecutionState | null = reworkRestart && existingState
+    ? {
+      ...existingState,
+      completedStageIds: [],
+      reworkRestartStageId:
+        input.policy.stages.findIndex((stage) => stage.id === existingState.reworkRestartStageId) > currentStageIndex
+          ? existingState.reworkRestartStageId
+          : currentStage!.id,
+    }
+    : existingState;
+
   let pendingStage =
-    existingState?.status === CHANGES_REQUESTED_STATUS && currentStage
+    existingState?.status === CHANGES_REQUESTED_STATUS && currentStage && !reworkRestart
       ? currentStage
-      : nextPendingStage(input.policy, existingState);
+      : nextPendingStage(input.policy, workflowState);
   if (!pendingStage) return { patch };
 
   const returnAssignee = existingState?.returnAssignee ?? currentAssignee;
-  const skippedStageIds = [...(existingState?.completedStageIds ?? [])];
+  const skippedStageIds = [...(workflowState?.completedStageIds ?? [])];
   let participant = selectStageParticipant(pendingStage, {
     preferred:
-      existingState?.status === CHANGES_REQUESTED_STATUS
+      existingState?.status === CHANGES_REQUESTED_STATUS && !reworkRestart
         ? explicitAssignee ?? existingState.currentParticipant ?? null
         : explicitAssignee,
     exclude: returnAssignee,
@@ -1028,7 +1064,7 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
     }
     participant = selectStageParticipant(pendingStage, {
       preferred:
-        existingState?.status === CHANGES_REQUESTED_STATUS
+        existingState?.status === CHANGES_REQUESTED_STATUS && !reworkRestart
           ? explicitAssignee ?? existingState.currentParticipant ?? null
           : explicitAssignee,
       exclude: returnAssignee,
@@ -1041,8 +1077,8 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
   buildPendingStagePatch({
     patch,
     previous:
-      skippedStageIds.length === (existingState?.completedStageIds ?? []).length
-        ? existingState
+      skippedStageIds.length === (workflowState?.completedStageIds ?? []).length
+        ? workflowState
         : buildStateWithCompletedStages({
             previous: existingState,
             completedStageIds: skippedStageIds,

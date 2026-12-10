@@ -169,6 +169,22 @@ describe("buildExecutionPolicy", () => {
       .toEqual({ mode: "normal", commentRequired: true, stages: [], maxReviewRounds: 4 });
   });
 
+  it("keeps reworkRestartsAtFirstStage when editing reviewers and when no participants remain", () => {
+    const existingPolicy: IssueExecutionPolicy = {
+      mode: "normal", commentRequired: true, reworkRestartsAtFirstStage: true,
+      stages: [{ id: STAGE_ID, type: "review", approvalsNeeded: 1, participants: [
+        { id: PARTICIPANT_ID, type: "agent", agentId: AGENT_ID, userId: null },
+      ] }],
+    };
+    const edited = buildExecutionPolicy({
+      existingPolicy, reviewerValues: [`agent:${AGENT_ID}`], approverValues: ["user:board-approver"],
+    });
+    expect(edited).toMatchObject({ reworkRestartsAtFirstStage: true, stages: [{ id: STAGE_ID }, { type: "approval" }] });
+    expect(issueExecutionPolicySchema.safeParse(edited).success).toBe(true);
+    expect(buildExecutionPolicy({ existingPolicy, reviewerValues: [], approverValues: [] }))
+      .toEqual({ mode: "normal", commentRequired: true, stages: [], reworkRestartsAtFirstStage: true });
+  });
+
   it("still clears a policy with no participants, monitor, or other settings", () => {
     expect(buildExecutionPolicy({
       existingPolicy: { mode: "normal", commentRequired: true, stages: [] },

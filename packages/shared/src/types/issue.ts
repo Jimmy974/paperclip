@@ -801,6 +801,13 @@ export interface IssueExecutionPolicy {
    * default. Human decisions reset the round counter.
    */
   maxReviewRounds?: number | null;
+  /**
+   * When true, an author resubmission after a changes-request from any stage
+   * other than the first restarts the chain at the first stage, and every
+   * later stage runs again in order. Absent or false: the resubmission returns
+   * to the stage that requested the changes.
+   */
+  reworkRestartsAtFirstStage?: boolean;
 }
 
 export interface IssueExecutionMonitorState {
@@ -838,6 +845,12 @@ export interface IssueExecutionState {
   monitor?: IssueExecutionMonitorState | null;
   /** Consecutive agent-initiated changes-requested rounds on the current stage. */
   changesRequestedCount?: number;
+  /**
+   * Set while a reworkRestartsAtFirstStage restart is in flight: the stage
+   * whose changes-request restarted the chain. Agent approvals of earlier
+   * stages keep changesRequestedCount until this stage approves.
+   */
+  reworkRestartStageId?: string | null;
 }
 
 export interface IssueExecutionDecision {

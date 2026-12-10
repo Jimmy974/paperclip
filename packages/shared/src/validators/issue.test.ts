@@ -6,6 +6,8 @@ import {
   issueCommentMetadataSchema,
   createIssueSchema,
   issueBlockedInboxAttentionSchema,
+  issueExecutionPolicySchema,
+  issueExecutionStateSchema,
   resolveIssueRecoveryActionSchema,
   respondIssueThreadInteractionSchema,
   stalledReviewDecisionSchema,
@@ -705,6 +707,29 @@ describe("issue validators", () => {
     });
 
     expect(parsed.success).toBe(false);
+  });
+
+  it("carries the optional reworkRestartsAtFirstStage policy flag and restart marker", () => {
+    expect(issueExecutionPolicySchema.parse({ reworkRestartsAtFirstStage: true }).reworkRestartsAtFirstStage).toBe(true);
+    expect(issueExecutionPolicySchema.parse({}).reworkRestartsAtFirstStage).toBeUndefined();
+    for (const value of ["true", 1, null]) {
+      expect(issueExecutionPolicySchema.safeParse({ reworkRestartsAtFirstStage: value }).success).toBe(false);
+    }
+    const state = {
+      status: "pending",
+      currentStageId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      currentStageIndex: 0,
+      currentStageType: "review",
+      currentParticipant: { type: "agent", agentId: "11111111-1111-4111-8111-111111111111" },
+      returnAssignee: null,
+      completedStageIds: [],
+      lastDecisionId: null,
+      lastDecisionOutcome: null,
+    };
+    expect(issueExecutionStateSchema.parse(state)).not.toHaveProperty("reworkRestartStageId");
+    expect(issueExecutionStateSchema.parse({
+      ...state, reworkRestartStageId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    }).reworkRestartStageId).toBe("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
   });
 });
 

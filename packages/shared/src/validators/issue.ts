@@ -475,6 +475,7 @@ export const issueExecutionPolicySchema = z.object({
     .optional()
     .nullable()
     .default(null),
+  reworkRestartsAtFirstStage: z.boolean().optional(),
 });
 
 export const issueExecutionMonitorStateSchema = z.object({
@@ -542,6 +543,7 @@ export const issueExecutionStateSchema = z.object({
   lastDecisionOutcome: z.enum(ISSUE_EXECUTION_DECISION_OUTCOMES).nullable(),
   monitor: issueExecutionMonitorStateSchema.optional().nullable(),
   changesRequestedCount: z.number().int().nonnegative().optional().default(0),
+  reworkRestartStageId: z.string().guid().nullable().optional(),
 });
 
 export const issueRecoveryActionReadModelSchema = z.object({

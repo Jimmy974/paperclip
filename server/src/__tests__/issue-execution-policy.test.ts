@@ -2322,3 +2322,233 @@ describe("review round circuit breaker", () => {
     });
   });
 });
+
+describe("reworkRestartsAtFirstStage", () => {
+  const verifierAgentId = "44444444-4444-4444-8444-444444444444";
+
+  function reworkPolicy(flag?: boolean) {
+    return normalizeIssueExecutionPolicy({
+      stages: [
+        { type: "review", participants: [{ type: "agent", agentId: qaAgentId }] },
+        { type: "approval", participants: [{ type: "agent", agentId: ctoAgentId }] },
+        { type: "approval", participants: [{ type: "agent", agentId: verifierAgentId }] },
+      ],
+      ...(flag === undefined ? {} : { reworkRestartsAtFirstStage: flag }),
+    })!;
+  }
+
+  type SimIssue = {
+    status: string;
+    assigneeAgentId: string | null;
+    assigneeUserId: string | null;
+    responsibleUserId: string | null;
+    executionPolicy: IssueExecutionPolicy;
+    executionState: IssueExecutionState | null;
+  };
+
+  function startIssue(policy: IssueExecutionPolicy): SimIssue {
+    return {
+      status: "in_progress",
+      assigneeAgentId: coderAgentId,
+      assigneeUserId: null,
+      responsibleUserId: boardUserId,
+      executionPolicy: policy,
+      executionState: null,
+    };
+  }
+
+  // Applies one PATCH the way the route does: the workflow patch wins, the
+  // caller's requested status fills in when the workflow leaves it alone.
+  function act(
+    issue: SimIssue,
+    actor: { agentId?: string; userId?: string },
+    requestedStatus: string,
+    commentBody = "decision comment",
+  ) {
+    const result = applyIssueExecutionPolicyTransition({
+      issue,
+      policy: issue.executionPolicy,
+      requestedStatus,
+      requestedAssigneePatch: {},
+      actor,
+      commentBody,
+    });
+    const next: SimIssue = {
+      ...issue,
+      status: (result.patch.status as string | undefined) ?? requestedStatus,
+      ...("assigneeAgentId" in result.patch ? { assigneeAgentId: result.patch.assigneeAgentId as string | null } : {}),
+      ...("assigneeUserId" in result.patch ? { assigneeUserId: result.patch.assigneeUserId as string | null } : {}),
+      ...("executionState" in result.patch ? { executionState: result.patch.executionState as IssueExecutionState | null } : {}),
+    };
+    return { result, issue: next };
+  }
+
+  function expectPending(issue: SimIssue, policy: IssueExecutionPolicy, stageIndex: number, agentId: string) {
+    expect(issue.status).toBe("in_review");
+    expect(issue.assigneeAgentId).toBe(agentId);
+    expect(issue.executionState).toMatchObject({
+      status: "pending",
+      currentStageId: policy.stages[stageIndex].id,
+      currentStageIndex: stageIndex,
+      currentParticipant: { type: "agent", agentId },
+    });
+  }
+
+  // Author submits, stage 0 approves, stage 1 is pending.
+  function atStageOne(policy: IssueExecutionPolicy) {
+    let issue = act(startIssue(policy), { agentId: coderAgentId }, "done").issue;
+    expectPending(issue, policy, 0, qaAgentId);
+    issue = act(issue, { agentId: qaAgentId }, "done").issue;
+    expectPending(issue, policy, 1, ctoAgentId);
+    return issue;
+  }
+
+  it("is kept by normalizeIssueExecutionPolicy when true and stays absent otherwise", () => {
+    expect(reworkPolicy(true).reworkRestartsAtFirstStage).toBe(true);
+    expect("reworkRestartsAtFirstStage" in reworkPolicy()).toBe(false);
+    expect("reworkRestartsAtFirstStage" in reworkPolicy(false)).toBe(false);
+    expect(() => normalizeIssueExecutionPolicy({ stages: [], reworkRestartsAtFirstStage: "yes" }))
+      .toThrow("Invalid execution policy");
+    expect(normalizeIssueExecutionPolicy({ stages: [], reworkRestartsAtFirstStage: true }))
+      .toEqual({ mode: "normal", commentRequired: true, stages: [], reworkRestartsAtFirstStage: true });
+  });
+
+  it("survives a UI reviewer edit and a removal of the last reviewer", () => {
+    const original = normalizeIssueExecutionPolicy({
+      reworkRestartsAtFirstStage: true,
+      stages: [{ type: "review", participants: [{ type: "agent", agentId: qaAgentId }] }],
+    });
+    const edited = normalizeIssueExecutionPolicy(buildExecutionPolicy({
+      existingPolicy: original, reviewerValues: [`agent:${qaAgentId}`, `agent:${ctoAgentId}`], approverValues: [],
+    }));
+    expect(edited).toMatchObject({ reworkRestartsAtFirstStage: true });
+    const emptied = normalizeIssueExecutionPolicy(buildExecutionPolicy({
+      existingPolicy: edited, reviewerValues: [], approverValues: [],
+    }));
+    expect(emptied).toEqual({ mode: "normal", commentRequired: true, stages: [], reworkRestartsAtFirstStage: true });
+  });
+
+  it("flag off: a stage-1 changes-request and resubmission return to stage 1", () => {
+    const policy = reworkPolicy();
+    let issue = atStageOne(policy);
+    issue = act(issue, { agentId: ctoAgentId }, "in_progress", "Release notes missing").issue;
+    expect(issue.assigneeAgentId).toBe(coderAgentId);
+    expect(issue.executionState).toMatchObject({ status: "changes_requested", currentStageId: policy.stages[1].id });
+    issue = act(issue, { agentId: coderAgentId }, "done", "Added release notes").issue;
+    expectPending(issue, policy, 1, ctoAgentId);
+    expect(issue.executionState?.completedStageIds).toEqual([policy.stages[0].id]);
+    expect(issue.executionState).not.toHaveProperty("reworkRestartStageId");
+  });
+
+  it("flag on: a stage-1 changes-request restarts at stage 0 and runs every stage again in order", () => {
+    const policy = reworkPolicy(true);
+    let issue = atStageOne(policy);
+    issue = act(issue, { agentId: ctoAgentId }, "in_progress", "Release notes missing").issue;
+    expect(issue.status).toBe("in_progress");
+    expect(issue.assigneeAgentId).toBe(coderAgentId);
+
+    issue = act(issue, { agentId: coderAgentId }, "done", "Added release notes").issue;
+    expectPending(issue, policy, 0, qaAgentId);
+    expect(issue.executionState?.completedStageIds).toEqual([]);
+    expect(issue.executionState?.returnAssignee).toEqual({ type: "agent", agentId: coderAgentId, userId: null });
+
+    issue = act(issue, { agentId: qaAgentId }, "done", "Re-reviewed").issue;
+    expectPending(issue, policy, 1, ctoAgentId);
+    issue = act(issue, { agentId: ctoAgentId }, "done", "Release ok").issue;
+    expectPending(issue, policy, 2, verifierAgentId);
+    const { result, issue: finished } = act(issue, { agentId: verifierAgentId }, "done", "Verified");
+    expect(result.decision).toMatchObject({ outcome: "approved", stageId: policy.stages[2].id });
+    expect(finished.executionState).toMatchObject({
+      status: "completed",
+      completedStageIds: policy.stages.map((stage) => stage.id),
+      changesRequestedCount: 0,
+    });
+    expect(finished.executionState).not.toHaveProperty("reworkRestartStageId");
+  });
+
+  it("flag on: a stage-2 changes-request restarts at stage 0 without skipping stage 1", () => {
+    const policy = reworkPolicy(true);
+    let issue = atStageOne(policy);
+    issue = act(issue, { agentId: ctoAgentId }, "done", "Release ok").issue;
+    expectPending(issue, policy, 2, verifierAgentId);
+    issue = act(issue, { agentId: verifierAgentId }, "in_progress", "Fails in staging").issue;
+    expect(issue.assigneeAgentId).toBe(coderAgentId);
+
+    issue = act(issue, { agentId: coderAgentId }, "done", "Fixed staging failure").issue;
+    expectPending(issue, policy, 0, qaAgentId);
+    issue = act(issue, { agentId: qaAgentId }, "done", "Re-reviewed").issue;
+    expectPending(issue, policy, 1, ctoAgentId);
+    issue = act(issue, { agentId: ctoAgentId }, "done", "Release ok").issue;
+    expectPending(issue, policy, 2, verifierAgentId);
+    // The verifier's own round is still counted against the cap.
+    expect(issue.executionState?.changesRequestedCount).toBe(1);
+  });
+
+  it("flag on: a stage-0 changes-request still returns to stage 0", () => {
+    const policy = reworkPolicy(true);
+    let issue = act(startIssue(policy), { agentId: coderAgentId }, "done").issue;
+    issue = act(issue, { agentId: qaAgentId }, "in_progress", "Missing tests").issue;
+    issue = act(issue, { agentId: coderAgentId }, "done", "Added tests").issue;
+    expectPending(issue, policy, 0, qaAgentId);
+    expect(issue.executionState).toMatchObject({ changesRequestedCount: 1 });
+    expect(issue.executionState).not.toHaveProperty("reworkRestartStageId");
+  });
+
+  // Mirrors "escalates the pending stage to the responsible human at the round
+  // cap": the third agent round on the same stage hands it to the human, even
+  // though stage 0 approves in between every round.
+  function driveStageOneLoopToCap(policy: IssueExecutionPolicy) {
+    let issue = atStageOne(policy);
+    let last: ReturnType<typeof applyIssueExecutionPolicyTransition> | null = null;
+    for (let round = 1; round <= 3; round += 1) {
+      const step = act(issue, { agentId: ctoAgentId }, "in_progress", `Round ${round} feedback`);
+      last = step.result;
+      issue = step.issue;
+      if (round === 3) break;
+      expect(issue.executionState).toMatchObject({ status: "changes_requested", changesRequestedCount: round });
+      issue = act(issue, { agentId: coderAgentId }, "done", `Addressed round ${round}`).issue;
+      expectPending(issue, policy, 0, qaAgentId);
+      issue = act(issue, { agentId: qaAgentId }, "done", "Re-reviewed").issue;
+      expectPending(issue, policy, 1, ctoAgentId);
+      expect(issue.executionState?.changesRequestedCount).toBe(round);
+    }
+    return { result: last!, issue };
+  }
+
+  it("flag on: the stage-1 / stage-0 loop reaches the round cap and escalates to the responsible human", () => {
+    const policy = reworkPolicy(true);
+    const { result, issue } = driveStageOneLoopToCap(policy);
+    expect(result.decision).toMatchObject({ outcome: "changes_requested" });
+    expect(result.patch.status).toBe("in_review");
+    expect(result.patch.assigneeAgentId).toBeNull();
+    expect(result.patch.assigneeUserId).toBe(boardUserId);
+    expect(issue.executionState).toMatchObject({
+      status: "pending",
+      currentStageId: policy.stages[1].id,
+      currentParticipant: { type: "user", userId: boardUserId },
+      changesRequestedCount: 3,
+    });
+  });
+
+  it("flag on: a human changes-request at the cap resets the counter and still restarts at stage 0", () => {
+    const policy = reworkPolicy(true);
+    let issue = driveStageOneLoopToCap(policy).issue;
+    issue = act(issue, { userId: boardUserId }, "in_progress", "Human direction: do X instead").issue;
+    expect(issue.assigneeAgentId).toBe(coderAgentId);
+    expect(issue.executionState).toMatchObject({ status: "changes_requested", changesRequestedCount: 0 });
+    issue = act(issue, { agentId: coderAgentId }, "done", "Did X").issue;
+    expectPending(issue, policy, 0, qaAgentId);
+    expect(issue.executionState?.changesRequestedCount).toBe(0);
+  });
+
+  it("flag off: approvals keep resetting the counter between stages", () => {
+    const policy = reworkPolicy();
+    let issue = atStageOne(policy);
+    issue = act(issue, { agentId: ctoAgentId }, "in_progress", "Round 1").issue;
+    issue = act(issue, { agentId: coderAgentId }, "done", "Fixed").issue;
+    expectPending(issue, policy, 1, ctoAgentId);
+    issue = act(issue, { agentId: ctoAgentId }, "done", "Release ok").issue;
+    expectPending(issue, policy, 2, verifierAgentId);
+    expect(issue.executionState?.changesRequestedCount).toBe(0);
+  });
+});
