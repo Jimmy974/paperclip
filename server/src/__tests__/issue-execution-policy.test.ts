@@ -2541,6 +2541,67 @@ describe("reworkRestartsAtFirstStage", () => {
     expect(issue.executionState?.changesRequestedCount).toBe(0);
   });
 
+  // Leading stages whose only participant is the author are auto-skipped on a
+  // `done` submission. `stageAgents` lists one agent per stage; the last
+  // stage requests changes three times. `afterResubmit` lists the stages the
+  // resubmission is expected to walk through, ending at the requesting stage.
+  function autoSkipLoopToCap(
+    stageAgents: string[],
+    flag: boolean | undefined,
+    afterResubmit: number[],
+  ) {
+    const policy = normalizeIssueExecutionPolicy({
+      stages: stageAgents.map((agentId) => ({ type: "review", participants: [{ type: "agent", agentId }] })),
+      ...(flag === undefined ? {} : { reworkRestartsAtFirstStage: flag }),
+    })!;
+    const reviewed = stageAgents.map((_, index) => index).filter((index) => stageAgents[index] !== coderAgentId);
+    const last = stageAgents.length - 1;
+    let issue = act(startIssue(policy), { agentId: coderAgentId }, "done").issue;
+    for (const index of reviewed) {
+      expectPending(issue, policy, index, stageAgents[index]);
+      if (index !== last) issue = act(issue, { agentId: stageAgents[index] }, "done", "ok").issue;
+    }
+    for (let round = 1; ; round += 1) {
+      const step = act(issue, { agentId: stageAgents[last] }, "in_progress", `Round ${round} feedback`);
+      if (round === 3) return { policy, ...step };
+      issue = step.issue;
+      expect(issue.assigneeAgentId).toBe(coderAgentId);
+      expect(issue.executionState).toMatchObject({ status: "changes_requested", changesRequestedCount: round });
+      issue = act(issue, { agentId: coderAgentId }, "done", `Addressed round ${round}`).issue;
+      for (const index of afterResubmit) {
+        expectPending(issue, policy, index, stageAgents[index]);
+        expect(issue.executionState?.changesRequestedCount).toBe(round);
+        if (index !== last) issue = act(issue, { agentId: stageAgents[index] }, "done", "ok").issue;
+      }
+    }
+  }
+
+  function expectEscalatedAtCap(run: ReturnType<typeof autoSkipLoopToCap>) {
+    const last = run.policy.stages.length - 1;
+    expect(run.result.decision).toMatchObject({ outcome: "changes_requested" });
+    expect(run.result.patch.status).toBe("in_review");
+    expect(run.result.patch.assigneeAgentId).toBeNull();
+    expect(run.result.patch.assigneeUserId).toBe(boardUserId);
+    expect(run.issue.executionState).toMatchObject({
+      status: "pending",
+      currentStageId: run.policy.stages[last].id,
+      currentParticipant: { type: "user", userId: boardUserId },
+      changesRequestedCount: 3,
+    });
+  }
+
+  it("flag on: a restart that auto-skips the author-only stage 0 still escalates at the cap like flag off", () => {
+    const agents = [coderAgentId, ctoAgentId, verifierAgentId];
+    expectEscalatedAtCap(autoSkipLoopToCap(agents, undefined, [2]));
+    expectEscalatedAtCap(autoSkipLoopToCap(agents, true, [1, 2]));
+  });
+
+  it("flag on: a restart that auto-skips two leading stages keeps the rounds and escalates at the cap", () => {
+    expectEscalatedAtCap(autoSkipLoopToCap([coderAgentId, coderAgentId, ctoAgentId, verifierAgentId], true, [2, 3]));
+    // Auto-skip lands directly on the stage that requested the changes.
+    expectEscalatedAtCap(autoSkipLoopToCap([coderAgentId, coderAgentId, ctoAgentId], true, [2]));
+  });
+
   it("flag off: approvals keep resetting the counter between stages", () => {
     const policy = reworkPolicy();
     let issue = atStageOne(policy);

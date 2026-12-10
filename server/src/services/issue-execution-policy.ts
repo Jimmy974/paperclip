@@ -1079,11 +1079,20 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
     previous:
       skippedStageIds.length === (workflowState?.completedStageIds ?? []).length
         ? workflowState
-        : buildStateWithCompletedStages({
-            previous: existingState,
-            completedStageIds: skippedStageIds,
-            returnAssignee,
-          }),
+        : {
+            ...buildStateWithCompletedStages({
+              previous: existingState,
+              completedStageIds: skippedStageIds,
+              returnAssignee,
+            }),
+            // A restart that auto-skips leading stages keeps its rounds and marker.
+            ...(reworkRestart
+              ? {
+                changesRequestedCount: workflowState?.changesRequestedCount,
+                reworkRestartStageId: workflowState?.reworkRestartStageId,
+              }
+              : {}),
+          },
     policy: input.policy,
     stage: pendingStage,
     participant,
