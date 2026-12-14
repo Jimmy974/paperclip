@@ -60,8 +60,20 @@ function BackupCodeList({ codes }: { codes: string[] }) {
  * `local_trusted` mode has no sign-in at all, and a Cloud-managed instance
  * signs in through Cloud. The section then explains why instead of asking for
  * a password the account does not have.
+ *
+ * `manageWhenEnabled` is false on the required-enrolment screen, which only
+ * walks a new account through turning the factor on: replacing codes and
+ * turning it off stay in the profile.
  */
-export function TwoFactorSettings({ enabled, available }: { enabled: boolean; available: boolean }) {
+export function TwoFactorSettings({
+  enabled,
+  available,
+  manageWhenEnabled = true,
+}: {
+  enabled: boolean;
+  available: boolean;
+  manageWhenEnabled?: boolean;
+}) {
   const queryClient = useQueryClient();
   const passwordId = useId();
   const codeId = useId();
@@ -267,7 +279,7 @@ export function TwoFactorSettings({ enabled, available }: { enabled: boolean; av
         <div className="max-w-2xl space-y-4">
           {freshBackupCodes ? <BackupCodeList codes={freshBackupCodes} /> : null}
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {enabled ? (
+            {enabled && !manageWhenEnabled ? null : enabled ? (
               <>
                 <Button type="button" variant="outline" onClick={() => setPendingAction("regenerate")}>
                   New backup codes

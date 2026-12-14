@@ -14,6 +14,8 @@ import {
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
+import { logger } from "../middleware/logger.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
 import {
   workspaceLoginHandoffPlugin,
   type WorkspaceHandoffExpectedIdentity,
@@ -29,6 +31,11 @@ export type BetterAuthSessionUser = {
   id: string;
   email?: string | null;
   name?: string | null;
+  /**
+   * True while the account was told to enrol a second factor at sign-up and
+   * has not finished. The API refuses such a session everything but enrolment.
+   */
+  twoFactorEnrollmentRequired?: boolean;
 };
 
 export type BetterAuthSessionResult = {
@@ -262,6 +269,7 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     publicUrl,
   });
 
+  const instanceSettings = instanceSettingsService(db);
   const authConfig = {
     baseURL: baseUrl,
     secret,
@@ -280,6 +288,40 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
       enabled: true,
       requireEmailVerification: false,
       disableSignUp: config.authDisableSignUp,
+    },
+    user: {
+      additionalFields: {
+        // Server-owned: `input: false` keeps a sign-up request from choosing
+        // its own value. See `databaseHooks` below for who sets it.
+        twoFactorRequired: {
+          type: "boolean" as const,
+          required: false,
+          defaultValue: false,
+          input: false,
+        },
+      },
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          // Stamp the requirement on the account as it is created, so turning
+          // the instance setting on never locks out people who already have
+          // an account, and turning it off later does not release an account
+          // that was created under it.
+          before: async (user: Record<string, unknown>) => {
+            let required = false;
+            try {
+              required = (await instanceSettings.getGeneral()).requireTwoFactorForNewUsers === true;
+            } catch (err) {
+              // Fail closed: an account created while the setting cannot be
+              // read is treated as covered by it.
+              logger.error({ err }, "Could not read the two-factor requirement for a new account; requiring it");
+              required = true;
+            }
+            return { data: { ...user, twoFactorRequired: required } };
+          },
+        },
+      },
     },
     rateLimit: buildBetterAuthRateLimitOptions({
       deploymentMode: config.deploymentMode,
@@ -386,7 +428,13 @@ export async function resolveBetterAuthSessionFromHeaders(
 
   const value = sessionValue as {
     session?: { id?: string; userId?: string } | null;
-    user?: { id?: string; email?: string | null; name?: string | null } | null;
+    user?: {
+      id?: string;
+      email?: string | null;
+      name?: string | null;
+      twoFactorEnabled?: boolean | null;
+      twoFactorRequired?: boolean | null;
+    } | null;
   };
   const session = value.session?.id && value.session.userId
     ? { id: value.session.id, userId: value.session.userId }
@@ -396,6 +444,8 @@ export async function resolveBetterAuthSessionFromHeaders(
         id: value.user.id,
         email: value.user.email ?? null,
         name: value.user.name ?? null,
+        twoFactorEnrollmentRequired:
+          value.user.twoFactorRequired === true && value.user.twoFactorEnabled !== true,
       }
     : null;
 

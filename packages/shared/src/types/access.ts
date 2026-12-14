@@ -153,6 +153,8 @@ export interface InstanceUserRoleGrant {
 
 export interface AdminUserDirectoryEntry extends AccessUserProfile {
   isInstanceAdmin: boolean;
+  /** Whether the user has turned on two-factor sign-in. */
+  twoFactorEnabled: boolean;
   activeCompanyMembershipCount: number;
 }
 

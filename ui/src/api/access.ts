@@ -206,6 +206,7 @@ export type AdminUserDirectoryEntry = {
   name: string | null;
   image: string | null;
   isInstanceAdmin: boolean;
+  twoFactorEnabled?: boolean;
   activeCompanyMembershipCount: number;
 };
 

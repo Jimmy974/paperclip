@@ -296,6 +296,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
             companyIds: memberships.map((row) => row.companyId),
             memberships,
             isInstanceAdmin: Boolean(roleRow),
+            twoFactorEnrollmentRequired: session.user.twoFactorEnrollmentRequired === true,
             runId: runIdHeader ?? undefined,
             source: "session",
           };
