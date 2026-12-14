@@ -9,6 +9,10 @@ export const authUsers = pgTable("user", {
   // Set by Better Auth's `twoFactor` plugin once a board user has verified
   // an authenticator app. Nullable to match the plugin's optional field.
   twoFactorEnabled: boolean("two_factor_enabled").default(false),
+  // Set at sign-up when the instance requires a second factor for new
+  // accounts. While true and `twoFactorEnabled` is not, the account can only
+  // reach the enrolment endpoints.
+  twoFactorRequired: boolean("two_factor_required").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 });

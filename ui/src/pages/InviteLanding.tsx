@@ -10,6 +10,7 @@ import { accessApi } from "../api/access";
 import { describeError } from "../api/errors";
 import { AuthApiError, authApi, authErrorServerMessage } from "../api/auth";
 import { TwoFactorChallenge } from "@/components/TwoFactorChallenge";
+import { needsTwoFactorEnrollment, TwoFactorEnrollmentRequired } from "@/components/TwoFactorEnrollmentRequired";
 import { fetchCompanyListForCurrentAccount, useCompanyListQuery } from "../api/companies-query";
 import { healthApi } from "../api/health";
 import { getAdapterLabel } from "../adapters/adapter-display-registry";
@@ -260,8 +261,19 @@ export function InviteLandingPage() {
   //
   // `local_trusted` has no accounts at all, so there is no identity to key on and
   // nothing to check the list against; the gate stays open.
+  // A new account on an instance that requires a second factor has to enrol
+  // before the server lets it accept the invite or read anything else. The
+  // screen stays open after the code is accepted so the backup codes can be
+  // saved; the invite is picked up again when the user continues.
+  const mustEnrollTwoFactor = needsTwoFactorEnrollment(sessionQuery.data);
+  const [enrollmentScreenOpen, setEnrollmentScreenOpen] = useState(false);
+  useEffect(() => {
+    if (mustEnrollTwoFactor) setEnrollmentScreenOpen(true);
+  }, [mustEnrollTwoFactor]);
+  const enrollmentBlocksInvite = mustEnrollTwoFactor || enrollmentScreenOpen;
+
   const companiesQuery = useCompanyListQuery({
-    enabled: !!sessionQuery.data && !!inviteQuery.data?.companyId,
+    enabled: !!sessionQuery.data && !!inviteQuery.data?.companyId && !mustEnrollTwoFactor,
     staleTime: 0,
   });
   const membershipIsAccountScoped = healthQuery.data?.deploymentMode !== "local_trusted";
@@ -294,6 +306,7 @@ export function InviteLandingPage() {
   const isCheckingExistingMembership =
     Boolean(sessionQuery.data) &&
     Boolean(invite?.companyId) &&
+    !mustEnrollTwoFactor &&
     !membershipListIsCurrent;
   const isCurrentMember =
     Boolean(invite?.companyId) &&
@@ -316,6 +329,7 @@ export function InviteLandingPage() {
   const showsAgentForm = invite?.inviteType !== "bootstrap_ceo" && invite?.allowedJoinTypes === "agent";
   const shouldAutoAcceptHumanInvite =
     Boolean(sessionQuery.data) &&
+    !enrollmentBlocksInvite &&
     !showsAgentForm &&
     invite?.inviteType !== "bootstrap_ceo" &&
     (!inviteJoinRequestStatus || canCompleteAcceptedHumanInvite) &&
@@ -385,6 +399,15 @@ export function InviteLandingPage() {
     rememberPendingInviteToken(token);
     await queryClient.invalidateQueries({ queryKey: queryKeys.auth.session });
     await queryClient.invalidateQueries({ queryKey: queryKeys.health });
+    const freshSession = await queryClient.fetchQuery({
+      queryKey: queryKeys.auth.session,
+      queryFn: () => authApi.getSession(),
+    });
+    if (needsTwoFactorEnrollment(freshSession)) {
+      // Nothing else is readable yet; the enrolment screen calls back here.
+      setEnrollmentScreenOpen(true);
+      return;
+    }
     await queryClient.invalidateQueries({ queryKey: queryKeys.access.currentBoardAccess });
     // Keyed to the account that just signed in — the helper resolves the
     // identity past the invalidation above rather than trusting the session
@@ -460,6 +483,18 @@ export function InviteLandingPage() {
 
   if (inviteQuery.isLoading || healthQuery.isLoading || sessionQuery.isLoading) {
     return <div className="mx-auto max-w-xl py-10 text-sm text-muted-foreground">Loading invite...</div>;
+  }
+
+  if (sessionQuery.data && enrollmentBlocksInvite) {
+    return (
+      <TwoFactorEnrollmentRequired
+        enrolled={!mustEnrollTwoFactor}
+        onContinue={() => {
+          setEnrollmentScreenOpen(false);
+          void completeInviteAuth();
+        }}
+      />
+    );
   }
 
   if (isCheckingExistingMembership) {

@@ -24,6 +24,10 @@ export const backupRetentionPolicySchema = z.object({
 
 export const instanceGeneralSettingsSchema = z.object({
   censorUsernameInLogs: z.boolean().default(false),
+  // When on, every account created from then on must enrol an authenticator
+  // app before it can use the board. Accounts that already exist are not
+  // affected.
+  requireTwoFactorForNewUsers: z.boolean().default(false),
   feedbackDataSharingPreference: feedbackDataSharingPreferenceSchema.default(
     DEFAULT_FEEDBACK_DATA_SHARING_PREFERENCE,
   ),

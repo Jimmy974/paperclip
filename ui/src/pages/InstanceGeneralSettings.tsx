@@ -80,6 +80,10 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
   }
 
   const censorUsernameInLogs = generalQuery.data?.censorUsernameInLogs === true;
+  const requireTwoFactorForNewUsers = generalQuery.data?.requireTwoFactorForNewUsers === true;
+  // Password sign-in is what the second factor protects: there is none in
+  // local trusted mode, and a Cloud-managed instance signs in through Cloud.
+  const showRequireTwoFactor = healthQuery.data?.deploymentMode === "authenticated" && !healthQuery.data?.cloud;
   const feedbackDataSharingPreference = generalQuery.data?.feedbackDataSharingPreference ?? "prompt";
   const backupRetention: BackupRetentionPolicy = generalQuery.data?.backupRetention ?? DEFAULT_BACKUP_RETENTION;
   const hiddenSettings = new Set(healthQuery.data?.hiddenSettings ?? []);
@@ -172,6 +176,28 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
             onCheckedChange={() => updateGeneralMutation.mutate({ censorUsernameInLogs: !censorUsernameInLogs })}
             disabled={updateGeneralMutation.isPending || signOutMutation.isPending}
             aria-label="Toggle username log censoring"
+          />
+        </div>
+      </section>
+      )}
+
+      {showRequireTwoFactor && (
+      <section>
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <h2 className="text-sm font-semibold">Require two-factor for new accounts</h2>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Anyone who creates an account while this is on must set up an authenticator app before they can
+              accept an invite or open the board. Accounts that already exist are not affected, and an account
+              created under this rule keeps it if you turn this off later.
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={requireTwoFactorForNewUsers}
+            onCheckedChange={() =>
+              updateGeneralMutation.mutate({ requireTwoFactorForNewUsers: !requireTwoFactorForNewUsers })}
+            disabled={updateGeneralMutation.isPending || signOutMutation.isPending}
+            aria-label="Toggle required two-factor for new accounts"
           />
         </div>
       </section>

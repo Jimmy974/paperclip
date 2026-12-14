@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Shield, ShieldCheck } from "lucide-react";
 import { accessApi } from "@/api/access";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
@@ -155,7 +156,7 @@ export function InstanceAccess() {
             />
           </label>
           {usersQuery.data && usersQuery.data.length > 0 ? (
-            <p className="text-xs text-muted-foreground" data-testid="two-factor-summary">
+            <p className="text-sm font-medium" data-testid="two-factor-summary">
               Two-factor on for {usersQuery.data.filter((user) => user.twoFactorEnabled).length} of{" "}
               {usersQuery.data.length} users shown
             </p>
@@ -181,11 +182,16 @@ export function InstanceAccess() {
                     <ShieldCheck className="h-4 w-4 text-emerald-600" />
                   ) : null}
                 </div>
-                <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>{user.activeCompanyMembershipCount} active organization memberships</span>
-                  <span data-testid={`two-factor-${user.id}`}>
+                <div className="mt-2 text-xs text-muted-foreground">
+                  {user.activeCompanyMembershipCount} active organization memberships
+                </div>
+                <div className="mt-2">
+                  <Badge
+                    variant={user.twoFactorEnabled ? "default" : "outline"}
+                    data-testid={`two-factor-${user.id}`}
+                  >
                     {user.twoFactorEnabled ? "Two-factor on" : "Two-factor off"}
-                  </span>
+                  </Badge>
                 </div>
               </button>
             ))}

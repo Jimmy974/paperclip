@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { CloudSignIn } from "@/components/CloudSignIn";
 import { useSuppressConnectionBanner } from "@/components/ConnectionStatusBanner";
 import { clearCloudSignInAttempt } from "@/lib/cloud-sign-in";
+import { needsTwoFactorEnrollment, TwoFactorEnrollmentRequired } from "@/components/TwoFactorEnrollmentRequired";
 
 /** Poll while the server reports `starting`; outages are polled by `lib/connectivity`. */
 const SERVER_STARTING_POLL_MS = 5_000;
@@ -109,6 +110,18 @@ export function CloudAccessGate({ allowMembershipRequest = false }: { allowMembe
     if (sessionQuery.data) clearCloudSignInAttempt();
   }, [sessionQuery.data]);
 
+  // An account that owes a second factor is refused the rest of the API, so
+  // nothing past the session is asked for until it has enrolled. The screen
+  // then stays open until the user has had a chance to save the backup codes.
+  const mustEnrollTwoFactor = isAuthenticatedMode && needsTwoFactorEnrollment(sessionQuery.data);
+  const [enrollmentScreenOpen, setEnrollmentScreenOpen] = useState(false);
+  useEffect(() => {
+    if (mustEnrollTwoFactor) setEnrollmentScreenOpen(true);
+  }, [mustEnrollTwoFactor]);
+  useEffect(() => {
+    if (!sessionQuery.data) setEnrollmentScreenOpen(false);
+  }, [sessionQuery.data]);
+
   const sessionBootstrap = sessionQuery.isSuccess ? sessionQuery.data?.boardBootstrap : undefined;
   const bootstrap = sessionBootstrap?.userId === sessionQuery.data?.user.id
     && sessionBootstrap?.boardAccess.userId === sessionQuery.data?.user.id ? sessionBootstrap : undefined;
@@ -119,7 +132,7 @@ export function CloudAccessGate({ allowMembershipRequest = false }: { allowMembe
       sessionQuery.dataUpdatedAt,
       () => { void queryClient.invalidateQueries({ queryKey: queryKeys.auth.session }); },
     ),
-    enabled: isAuthenticatedMode && !isBootstrapPending && !!sessionQuery.data,
+    enabled: isAuthenticatedMode && !isBootstrapPending && !!sessionQuery.data && !mustEnrollTwoFactor,
     retry: retryWhileTransient,
     retryDelay: reconnectDelayFor,
   }, bootstrap ? { identity: bootstrap, data: bootstrap.boardAccess, updatedAt: sessionQuery.dataUpdatedAt } : undefined);
@@ -137,7 +150,9 @@ export function CloudAccessGate({ allowMembershipRequest = false }: { allowMembe
   const activeQueries = [
     healthQuery,
     ...(isAuthenticatedMode ? [sessionQuery] : []),
-    ...(isAuthenticatedMode && !isBootstrapPending && sessionQuery.data ? [boardAccessQuery] : []),
+    ...(isAuthenticatedMode && !isBootstrapPending && sessionQuery.data && !mustEnrollTwoFactor
+      ? [boardAccessQuery]
+      : []),
   ];
   const isServerStarting = healthQuery.data?.status === "starting";
   // A background outage must not unmount editors and discard drafts. Cached
@@ -150,7 +165,8 @@ export function CloudAccessGate({ allowMembershipRequest = false }: { allowMembe
   const isLoading =
     healthQuery.isLoading ||
     (isAuthenticatedMode && sessionQuery.isLoading) ||
-    (isAuthenticatedMode && !isBootstrapPending && !!sessionQuery.data && boardAccessQuery.isLoading);
+    (isAuthenticatedMode && !isBootstrapPending && !!sessionQuery.data && !mustEnrollTwoFactor
+      && boardAccessQuery.isLoading);
   const hasBoardAccess = allowMembershipRequest || !isAuthenticatedMode
     || !!boardAccessQuery.data?.isInstanceAdmin || (boardAccessQuery.data?.companyIds.length ?? 0) > 0;
   const canAccessBoard = !isLoading && !blockingError && !isBootstrapPending
@@ -219,6 +235,15 @@ export function CloudAccessGate({ allowMembershipRequest = false }: { allowMembe
   if (isAuthenticatedMode && !sessionQuery.data) {
     const next = encodeURIComponent(`${location.pathname}${location.search}`);
     return <Navigate to={`/auth?next=${next}`} replace />;
+  }
+
+  if (isAuthenticatedMode && sessionQuery.data && (mustEnrollTwoFactor || enrollmentScreenOpen)) {
+    return (
+      <TwoFactorEnrollmentRequired
+        enrolled={!mustEnrollTwoFactor}
+        onContinue={() => setEnrollmentScreenOpen(false)}
+      />
+    );
   }
 
   // Private invitation pages may let signed-in nonmembers request access.
