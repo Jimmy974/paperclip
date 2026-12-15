@@ -30,6 +30,12 @@ export type InstanceExecutionMode = "kubernetes" | "any";
 
 export interface InstanceGeneralSettings {
   censorUsernameInLogs: boolean;
+  /**
+   * When true, an account created while this is on must enrol an
+   * authenticator app before it can use the board. Existing accounts are
+   * unaffected.
+   */
+  requireTwoFactorForNewUsers: boolean;
   feedbackDataSharingPreference: FeedbackDataSharingPreference;
   backupRetention: BackupRetentionPolicy;
   /**

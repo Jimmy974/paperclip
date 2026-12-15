@@ -198,6 +198,10 @@ export const currentUserProfileSchema = z.object({
   // Whether the user has an authenticator app enrolled as a second sign-in
   // factor. Optional for browser/server version skew.
   twoFactorEnabled: z.boolean().optional(),
+  // Whether this account must enrol a second factor before it can use the
+  // board. While true and `twoFactorEnabled` is false, the API refuses
+  // everything except enrolment. Optional for browser/server version skew.
+  twoFactorRequired: z.boolean().optional(),
 });
 
 export type CurrentUserProfile = z.infer<typeof currentUserProfileSchema>;

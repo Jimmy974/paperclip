@@ -3592,6 +3592,13 @@
       "when": 1796730906898,
       "tag": "0514_board_two_factor",
       "breakpoints": true
+    },
+    {
+      "idx": 515,
+      "version": "7",
+      "when": 1796814385184,
+      "tag": "0515_user_two_factor_required",
+      "breakpoints": true
     }
   ]
 }

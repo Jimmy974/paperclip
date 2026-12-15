@@ -26,6 +26,11 @@ declare global {
         }>;
         isInstanceAdmin?: boolean;
         ignoreInstanceAdmin?: boolean;
+        /**
+         * The signed-in account must enrol a second factor before it may use
+         * the board. `twoFactorEnrollmentGuard` refuses its API requests.
+         */
+        twoFactorEnrollmentRequired?: boolean;
         canManageExperimentalSettings?: boolean;
         keyId?: string;
         keyScope?: AgentApiKeyScope;

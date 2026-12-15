@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Shield, ShieldCheck } from "lucide-react";
 import { accessApi } from "@/api/access";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
@@ -154,6 +155,12 @@ export function InstanceAccess() {
               placeholder="Search by name or email"
             />
           </label>
+          {usersQuery.data && usersQuery.data.length > 0 ? (
+            <p className="text-sm font-medium" data-testid="two-factor-summary">
+              Two-factor on for {usersQuery.data.filter((user) => user.twoFactorEnabled).length} of{" "}
+              {usersQuery.data.length} users shown
+            </p>
+          ) : null}
           <div className="space-y-2">
             {(usersQuery.data ?? []).map((user) => (
               <button
@@ -177,6 +184,14 @@ export function InstanceAccess() {
                 </div>
                 <div className="mt-2 text-xs text-muted-foreground">
                   {user.activeCompanyMembershipCount} active organization memberships
+                </div>
+                <div className="mt-2">
+                  <Badge
+                    variant={user.twoFactorEnabled ? "default" : "outline"}
+                    data-testid={`two-factor-${user.id}`}
+                  >
+                    {user.twoFactorEnabled ? "Two-factor on" : "Two-factor off"}
+                  </Badge>
                 </div>
               </button>
             ))}

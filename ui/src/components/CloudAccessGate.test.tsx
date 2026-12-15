@@ -19,6 +19,12 @@ vi.mock("@/lib/router", () => ({
 vi.mock("@/components/AnimatedPaperclipIcon", () => ({ PaperclipLoading: () => <div>Loading…</div> }));
 vi.mock("@/components/CloudSignIn", () => ({ CloudSignIn: () => <div>Sign in to Cloud</div> }));
 vi.mock("@/components/BootstrapPendingPage", () => ({ BootstrapPendingPage: () => <div>Set up instance</div> }));
+vi.mock("@/components/TwoFactorSettings", () => ({
+  TwoFactorSettings: ({ enabled }: { enabled: boolean }) => <div data-two-factor-settings={String(enabled)} />,
+}));
+vi.mock("@/hooks/useSignOut", () => ({
+  useSignOut: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+}));
 
 const responses: Record<string, unknown> = {
   "/api/health": { status: "ok", deploymentMode: "authenticated", bootstrapStatus: "ready" },
@@ -103,6 +109,39 @@ describe("CloudAccessGate restart recovery", () => {
     await vi.advanceTimersByTimeAsync(16_000);
     await flushReact();
   }
+
+  it("holds an account that owes a second factor on the enrolment screen until it continues", async () => {
+    const previous = responses["/api/auth/get-session"] as { user: object };
+    const sessionWith = (twoFactorEnabled: boolean) => ({
+      ...previous,
+      user: { ...previous.user, twoFactorRequired: true, twoFactorEnabled },
+    });
+    responses["/api/auth/get-session"] = sessionWith(false);
+    try {
+      await render();
+      expect(container.querySelector("[data-testid='two-factor-enrollment-required']")).not.toBeNull();
+      expect(container.textContent).toContain("Set up two-factor authentication");
+      expect(container.querySelector("textarea")).toBeNull();
+      // The server would refuse it, so the board-access check is not even sent.
+      expect(callsTo("/api/cli-auth/me")).toBe(0);
+      expect(container.textContent).not.toContain("Continue");
+
+      // The code was accepted: the screen stays so the backup codes can be saved.
+      responses["/api/auth/get-session"] = sessionWith(true);
+      void client.invalidateQueries({ queryKey: queryKeys.auth.session });
+      await flushReact();
+      expect(container.querySelector("[data-testid='two-factor-enrollment-required']")).not.toBeNull();
+      expect(container.querySelector("textarea")).toBeNull();
+
+      const continueButton = [...container.querySelectorAll("button")]
+        .find((button) => button.textContent?.includes("Continue"));
+      expect(continueButton).toBeDefined();
+      flushSync(() => continueButton!.click());
+      await flushReact();
+      expect(container.querySelector("textarea")).not.toBeNull();
+      expect(callsTo("/api/cli-auth/me")).toBe(1);
+    } finally { responses["/api/auth/get-session"] = previous; }
+  });
 
   it("opens from same-session board access without another startup request", async () => {
     const previous = responses["/api/auth/get-session"];

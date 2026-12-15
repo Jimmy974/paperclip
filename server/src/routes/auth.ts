@@ -28,6 +28,7 @@ async function loadCurrentUserProfile(db: Db, userId: string) {
       name: authUsers.name,
       image: authUsers.image,
       twoFactorEnabled: authUsers.twoFactorEnabled,
+      twoFactorRequired: authUsers.twoFactorRequired,
     })
     .from(authUsers)
     .where(eq(authUsers.id, userId))
@@ -43,6 +44,7 @@ async function loadCurrentUserProfile(db: Db, userId: string) {
     name: user.name ?? null,
     image: user.image ?? null,
     twoFactorEnabled: user.twoFactorEnabled === true,
+    twoFactorRequired: user.twoFactorRequired === true,
   });
 }
 
@@ -137,6 +139,7 @@ export function authRoutes(db: Db) {
         name: authUsers.name,
         image: authUsers.image,
         twoFactorEnabled: authUsers.twoFactorEnabled,
+        twoFactorRequired: authUsers.twoFactorRequired,
       })
       .then((rows) => rows[0] ?? null);
 
@@ -150,6 +153,7 @@ export function authRoutes(db: Db) {
       name: updated.name ?? null,
       image: updated.image ?? null,
       twoFactorEnabled: updated.twoFactorEnabled === true,
+      twoFactorRequired: updated.twoFactorRequired === true,
     }));
   });
 

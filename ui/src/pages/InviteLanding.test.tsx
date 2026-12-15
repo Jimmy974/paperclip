@@ -33,6 +33,14 @@ vi.mock("../api/auth", () => ({
   },
 }));
 
+vi.mock("@/components/TwoFactorSettings", () => ({
+  TwoFactorSettings: ({ enabled }: { enabled: boolean }) => <div data-two-factor-settings={String(enabled)} />,
+}));
+
+vi.mock("@/hooks/useSignOut", () => ({
+  useSignOut: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+}));
+
 vi.mock("../api/health", () => ({
   healthApi: {
     get: () => healthGetMock(),
@@ -555,6 +563,70 @@ describe("InviteLandingPage", () => {
       unauthorized: false,
     });
     expect(localStorage.getItem("paperclip:pending-invite-token")).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("makes an account that owes a second factor enrol before the invite is accepted", async () => {
+    const sessionWith = (twoFactorEnabled: boolean) => ({
+      session: { id: "session-1", userId: "user-1" },
+      user: {
+        id: "user-1",
+        name: "Jane Example",
+        email: "jane@example.com",
+        image: null,
+        twoFactorRequired: true,
+        twoFactorEnabled,
+      },
+    });
+    getSessionMock.mockResolvedValue(sessionWith(false));
+    acceptInviteMock.mockResolvedValue({
+      id: "join-1",
+      companyId: "company-1",
+      requestType: "human",
+      status: "approved",
+    });
+
+    const root = createRoot(container);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    await act(async () => {
+      renderInviteLanding(root, queryClient);
+    });
+    await flushReact();
+    await flushReact();
+
+    expect(container.querySelector('[data-testid="two-factor-enrollment-required"]')).not.toBeNull();
+    expect(container.textContent).toContain("Set up two-factor authentication");
+    // The server refuses both until enrolment is done, so neither is sent.
+    expect(acceptInviteMock).not.toHaveBeenCalled();
+    expect(listCompaniesMock).not.toHaveBeenCalled();
+
+    // The authenticator code was accepted; the screen waits for the user.
+    getSessionMock.mockResolvedValue(sessionWith(true));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.auth.session });
+    });
+    await flushReact();
+    expect(container.querySelector('[data-testid="two-factor-enrollment-required"]')).not.toBeNull();
+    expect(acceptInviteMock).not.toHaveBeenCalled();
+
+    const continueButton = [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Continue"));
+    expect(continueButton).toBeDefined();
+    await act(async () => {
+      continueButton!.click();
+    });
+    await flushReact();
+    await flushReact();
+    await flushReact();
+    await flushReact();
+
+    expect(acceptInviteMock).toHaveBeenCalledWith("pcp_invite_test", { requestType: "human" });
 
     await act(async () => {
       root.unmount();

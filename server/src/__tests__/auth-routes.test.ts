@@ -92,8 +92,9 @@ describe("auth routes", () => {
         id: "paperclip:session:user-1",
         userId: "user-1",
       },
-      // A user row with no second factor enrolled reports it as off.
-      user: { ...baseUser, twoFactorEnabled: false },
+      // A user row with no second factor enrolled reports it as off, and an
+      // account not created under the new-account requirement is not required.
+      user: { ...baseUser, twoFactorEnabled: false, twoFactorRequired: false },
       sentryDsn: null,
       sentryEnvironment: null,
       browserTracing: null,

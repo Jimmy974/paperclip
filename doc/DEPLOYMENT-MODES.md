@@ -57,6 +57,20 @@ approval of that key, not each CLI call. A user who loses both the app and the
 backup codes has no self-service recovery: an operator must delete that user's
 `two_factor` row and set `user.two_factor_enabled` to false.
 
+An instance admin can make it mandatory for new accounts with **Instance
+settings → General → Require two-factor for new accounts** (off by default):
+
+- An account created while the setting is on is marked
+  `user.two_factor_required`. Until it has verified an authenticator app, the
+  API answers it `403` with code `two_factor_enrollment_required` for
+  everything except `/api/auth/*`, health checks, and reading an invite. It
+  cannot accept an invite or open the board, and the UI shows only the
+  enrolment screen.
+- Accounts that existed before the setting was turned on are not affected.
+- The mark stays on the account. Turning the setting off later does not
+  release accounts created under it, and such an account that turns its second
+  factor off is sent back to the enrolment screen.
+
 Cloud stack Admins can change experimental settings on their dedicated instance.
 This permission comes from the current trusted Cloud stack role and does not
 grant other instance-admin powers. Members, Support users, and agents cannot
